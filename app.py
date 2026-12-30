@@ -1,0 +1,136 @@
+import hashlib, hmac, io, json, secrets, sqlite3, time
+import pandas as pd
+import pdfplumber
+from fastapi import FastAPI, Header, HTTPException, UploadFile, Depends
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+import model as m
+import insights
+
+app = FastAPI()
+db = sqlite3.connect("data.db", check_same_thread=False)
+db.executescript("""
+CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, name TEXT, salt BLOB, password BLOB);
+CREATE TABLE IF NOT EXISTS tokens(token TEXT PRIMARY KEY, email TEXT, expires REAL);
+CREATE TABLE IF NOT EXISTS uploads(email TEXT PRIMARY KEY, filename TEXT, rows TEXT);
+""")
+
+class Login(BaseModel):
+    email: str = Field(pattern=r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$")
+    password: str = Field(min_length=8, max_length=128)
+
+class Signup(Login):
+    name: str = Field(min_length=1, max_length=80)
+
+class Features(BaseModel):
+    hours_studied: float = Field(ge=0, le=10)
+    attendance: float = Field(ge=40, le=100)
+    sleep_hours: float = Field(ge=3, le=10)
+    previous_score: float = Field(ge=20, le=100)
+    assignments_done: float = Field(ge=0, le=100)
+
+def hashed(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+
+def start_session(email, name):
+    token = secrets.token_urlsafe(32)
+    db.execute("INSERT INTO tokens VALUES(?,?,?)", (token, email, time.time() + 30 * 86400))
+    db.commit()
+    return {"token": token, "name": name}
+
+def current(authorization: str = Header("")):
+    row = db.execute("SELECT u.email, u.name FROM tokens t JOIN users u USING(email) WHERE token=? AND expires>?",
+                     (authorization, time.time())).fetchone()
+    if not row:
+        raise HTTPException(401, "Please log in again")
+    return row
+
+@app.get("/")
+def home():
+    return FileResponse("static/index.html")
+
+@app.post("/signup")
+def signup(b: Signup):
+    email, salt = b.email.strip().lower(), secrets.token_bytes(16)
+    try:
+        db.execute("INSERT INTO users VALUES(?,?,?,?)", (email, b.name, salt, hashed(b.password, salt)))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "That email already has an account. Log in instead.")
+    return start_session(email, b.name)
+
+@app.post("/login")
+def login(b: Login):
+    email = b.email.strip().lower()
+    row = db.execute("SELECT name, salt, password FROM users WHERE email=?", (email,)).fetchone()
+    if not row or not hmac.compare_digest(row[2], hashed(b.password, row[1])):
+        raise HTTPException(401, "Wrong email or password")
+    return start_session(email, row[0])
+
+@app.post("/logout")
+def logout(authorization: str = Header("")):
+    db.execute("DELETE FROM tokens WHERE token=?", (authorization,))
+    db.commit()
+    return {"ok": True}
+
+def read_table(name, raw):
+    ext = name.lower().rsplit(".", 1)[-1]
+    if ext == "csv":
+        return pd.read_csv(io.BytesIO(raw), dtype=str, encoding="utf-8-sig")
+    if ext in ("xlsx", "xls"):
+        return pd.read_excel(io.BytesIO(raw), dtype=str)
+    if ext != "pdf":
+        raise ValueError("Use a CSV, Excel or PDF file.")
+    rows = []
+    with pdfplumber.open(io.BytesIO(raw)) as pdf:
+        for page in pdf.pages:
+            found = [r for t in page.extract_tables() for r in t]
+            # PDFs without table borders: split each text line on spaces
+            rows += found or [l.replace(",", " ").split() for l in (page.extract_text() or "").splitlines()]
+    start = next((i for i, r in enumerate(rows) if str(r[0] if r else "").strip().lower() == "id"), None)
+    if start is None:
+        raise ValueError("No table starting with an 'id' column was found. Scanned PDFs are not supported.")
+    head = rows[start]
+    return pd.DataFrame([r for r in rows[start + 1:] if len(r) == len(head) and r != head], columns=head)
+
+def parse(name, raw):
+    try:
+        d = read_table(name, raw)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception:
+        raise HTTPException(400, "That file could not be read.")
+    d.columns = [str(c).strip().lower().replace(" ", "_") for c in d.columns]
+    missing = [c for c in ["id", *m.FEATURES] if c not in d.columns]
+    if missing:
+        raise HTTPException(400, "Missing columns: " + ", ".join(missing))
+    d = d.dropna(how="all")
+    if not 0 < len(d) <= 2000:
+        raise HTTPException(400, "The file needs between 1 and 2000 student rows.")
+    rows = {}
+    for n, r in enumerate(d.to_dict("records"), 1):
+        try:
+            if pd.isna(r["id"]) or not str(r["id"]).strip():
+                raise ValueError
+            rows[str(r["id"]).strip()] = Features(**{k: r[k] for k in m.FEATURES}).model_dump()
+        except ValueError:
+            raise HTTPException(400, f"Student row {n} has a blank or out-of-range value.")
+    return rows
+
+def report(filename, rows):
+    out = [{"id": i, **m.predict(f), **insights.student(f)} for i, f in rows.items()]
+    return {"filename": filename, "error": round(m.MAE, 1), "students": sorted(out, key=lambda s: s["score"])}
+
+@app.post("/upload")
+def upload(file: UploadFile, u=Depends(current)):
+    raw = file.file.read(5_000_001)
+    if len(raw) > 5_000_000:
+        raise HTTPException(400, "The file is larger than 5 MB.")
+    rows = parse(file.filename or "", raw)
+    db.execute("INSERT OR REPLACE INTO uploads VALUES(?,?,?)", (u[0], file.filename, json.dumps(rows)))
+    db.commit()
+    return report(file.filename, rows)
+
+@app.get("/results")
+def results(u=Depends(current)):
+    row = db.execute("SELECT filename, rows FROM uploads WHERE email=?", (u[0],)).fetchone()
+    return report(row[0], json.loads(row[1])) if row else None

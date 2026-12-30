@@ -1,0 +1,64 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Student Support</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
+<style>
+:root{--blue:#1434a4;--ink:#0c1c4d;--mist:#eef2fc;--line:#c5d0ee;--serif:Newsreader,Georgia,serif}
+*{box-sizing:border-box}body{margin:0;background:#fff;color:var(--ink);font:16px/1.6 Figtree,system-ui,sans-serif}
+header,main{max-width:1040px;margin:auto;padding:0 24px}header{display:flex;justify-content:space-between;align-items:center;padding-block:20px;border-bottom:2px solid var(--blue)}
+h1,h2{font-family:var(--serif);font-weight:400;line-height:1.05;margin:0 0 20px;color:var(--blue)}h1{font-size:clamp(2.6rem,7vw,5rem);letter-spacing:-.02em}h2{font-size:2rem}
+.split{display:grid;grid-template-columns:1.3fr 1fr;gap:64px;padding-block:72px}
+input{width:100%;font:inherit;padding:12px 0;margin-bottom:12px;border:0;border-bottom:1px solid var(--line);color:inherit}
+button{font:inherit;font-weight:600;background:var(--blue);color:#fff;border:1px solid var(--blue);padding:12px 24px;cursor:pointer}
+button.link{background:none;border:0;color:var(--blue);padding:8px 0;text-decoration:underline}
+:focus-visible{outline:3px solid #6b8cff;outline-offset:3px}
+.drop{display:block;border:1px dashed var(--blue);background:var(--mist);padding:56px 24px;text-align:center;cursor:pointer;transition:background .2s}
+.drop.over,.drop:hover{background:#dce5fb}.drop input{opacity:0;position:absolute;width:1px}.drop:focus-within{outline:3px solid #6b8cff}
+.stats{display:flex;flex-wrap:wrap;gap:48px;margin:32px 0}.stats b{display:block;font:400 3.5rem/1 var(--serif);color:var(--blue)}
+details{border-top:1px solid var(--line)}summary{display:grid;grid-template-columns:1fr 2fr 60px 80px;gap:16px;align-items:center;padding:14px 0;cursor:pointer}
+.track{height:6px;background:var(--mist)}.track i{display:block;height:100%;background:var(--blue)}
+details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
+@media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
+</style>
+<header><strong>Student Support</strong><div id="who"></div></header><main id="app"></main>
+<script>
+const $=id=>document.getElementById(id),app=$("app");
+let token="",name="";try{token=localStorage.token||"";name=localStorage.name||""}catch{}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const save=(t,n)=>{token=t;name=n;try{localStorage.token=t;localStorage.name=n}catch{}};
+async function api(url,method="GET",body){
+  const form=body instanceof FormData;
+  const r=await fetch(url,{method,headers:{Authorization:token,...(body&&!form?{"Content-Type":"application/json"}:{})},body:body&&!form?JSON.stringify(body):body});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){if(r.status===401&&url!=="/login"){save("","");auth(false)}
+    throw Error(typeof j.detail==="string"?j.detail:"Enter a valid email and a password of 8 or more characters.")}
+  return j}
+function auth(signup){$("who").innerHTML="";
+  app.innerHTML=`<div class="split"><h1>See which students need help first.</h1><form id="form"><h2>${signup?"Create account":"Log in"}</h2>
+  ${signup?'<input name="name" placeholder="Your name" aria-label="Your name" required>':""}
+  <input name="email" type="email" placeholder="Email" aria-label="Email" required>
+  <input name="password" type="password" placeholder="Password (8+ characters)" aria-label="Password" minlength="8" required>
+  <p id="msg" role="alert"></p><button>${signup?"Create account":"Log in"}</button><br>
+  <button type="button" class="link" id="swap">${signup?"I already have an account":"New here? Create an account"}</button></form></div>`;
+  $("swap").onclick=()=>auth(!signup);
+  $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",Object.fromEntries(new FormData(e.target)));save(r.token,r.name);start()}catch(x){$("msg").textContent=x.message}}}
+function bar(){$("who").innerHTML=`${esc(name)} &nbsp; <button class="link" id="out">Log out</button>`;
+  $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");auth(false)}}
+function uploadView(last){bar();
+  app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Columns needed: id, hours_studied, attendance, sleep_hours, previous_score, assignments_done.</p>${last?'<button class="link" id="back">View last results</button>':""}</div>
+  <div><label class="drop" id="drop">Drop a file here or choose one<input type="file" id="file" accept=".csv,.xlsx,.xls,.pdf"></label><p id="msg" role="alert"></p></div></div>`;
+  const send=async f=>{if(!f)return;$("msg").textContent="Reading "+f.name+"…";const d=new FormData();d.append("file",f);
+    try{show(await api("/upload","POST",d))}catch(x){if($("msg"))$("msg").textContent=x.message;$("file").value=""}};
+  const drop=$("drop");$("file").onchange=e=>send(e.target.files[0]);
+  drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};drop.ondragleave=()=>drop.classList.remove("over");
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");send(e.dataTransfer.files[0])};
+  if(last)$("back").onclick=()=>show(last)}
+function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
+  app.innerHTML=`<div style="padding-block:48px"><h1>Class results</h1><p>${esc(d.filename)}. Lowest predicted scores come first.</p>
+  <div class="stats">${[["Students",s.length],["High risk",n("High")],["Medium risk",n("Medium")],["Low risk",n("Low")]].map(([l,v])=>`<div><b>${v}</b>${l}</div>`).join("")}</div>
+  <button id="again">Upload another file</button><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
+  ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
+  <div>Likely range ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  $("again").onclick=()=>uploadView(d)}
+async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
+token?start():auth(false);
+</script></html>
