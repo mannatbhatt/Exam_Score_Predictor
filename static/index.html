@@ -16,6 +16,8 @@ button.link{background:none;border:0;color:var(--blue);padding:8px 0;text-decora
 .stats{display:flex;flex-wrap:wrap;gap:48px;margin:32px 0}.stats b{display:block;font:400 3.5rem/1 var(--serif);color:var(--blue)}
 details{border-top:1px solid var(--line)}summary{display:grid;grid-template-columns:1fr 2fr 60px 80px;gap:16px;align-items:center;padding:14px 0;cursor:pointer}
 .track{height:6px;background:var(--mist)}.track i{display:block;height:100%;background:var(--blue)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:40px;margin:32px 0}
+.bar{display:grid;grid-template-columns:120px 1fr 44px;gap:12px;align-items:center;margin:8px 0}.bar i{display:block;height:14px;background:var(--blue)}.bar i.soft{background:#8da2e8}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
@@ -52,12 +54,18 @@ function uploadView(last){bar();
   drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};drop.ondragleave=()=>drop.classList.remove("over");
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");send(e.dataTransfer.files[0])};
   if(last)$("back").onclick=()=>show(last)}
+const bars=(rows,max=100)=>rows.map(([l,v,soft])=>`<div class="bar"><span>${l}</span><span><i class="${soft?"soft":""}" style="width:${v/max*100}%"></i></span><b>${v}</b></div>`).join("");
+const avg=(s,k)=>Math.round(s.reduce((t,x)=>t+x[k],0)/s.length*10)/10;
 function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   app.innerHTML=`<div style="padding-block:48px"><h1>Class results</h1><p>${esc(d.filename)}. Lowest predicted scores come first.</p>
   <div class="stats">${[["Students",s.length],["High risk",n("High")],["Medium risk",n("Medium")],["Low risk",n("Low")]].map(([l,v])=>`<div><b>${v}</b>${l}</div>`).join("")}</div>
+  <div class="charts">
+  <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
+  <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
+  <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
   <button id="again">Upload another file</button><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
-  <div>Likely range ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
   $("again").onclick=()=>uploadView(d)}
 async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
 token?start():auth(false);

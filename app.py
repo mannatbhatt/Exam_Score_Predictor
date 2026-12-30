@@ -116,8 +116,25 @@ def parse(name, raw):
             raise HTTPException(400, f"Student row {n} has a blank or out-of-range value.")
     return rows
 
+# factor: (realistic step, target ceiling, action text)
+STEPS = {"hours_studied": (2, 10, "Study {} more hours"), "attendance": (10, 100, "Raise attendance by {} points"),
+         "sleep_hours": (1.5, 8, "Sleep {} more hours"), "assignments_done": (20, 100, "Complete {}% more assignments")}
+
+def plan(f):
+    now = m.predict(f)["score"]
+    options = []
+    for k, (step, top, text) in STEPS.items():
+        add = round(min(step, top - f[k]), 1)
+        if add > 0:
+            gain = round(m.predict({**f, k: f[k] + add})["score"] - now, 1)
+            if gain > 0:
+                options.append((gain, k, add, text.format(f"{add:g}")))
+    best = sorted(options, reverse=True)[:2]
+    after = m.predict({**f, **{k: f[k] + add for _, k, add, _ in best}})["score"]
+    return {"actions": [{"text": t, "gain": g} for g, _, _, t in best], "expected": after}
+
 def report(filename, rows):
-    out = [{"id": i, **m.predict(f), **insights.student(f)} for i, f in rows.items()]
+    out = [{"id": i, **m.predict(f), **insights.student(f), **plan(f)} for i, f in rows.items()]
     return {"filename": filename, "error": round(m.MAE, 1), "students": sorted(out, key=lambda s: s["score"])}
 
 @app.post("/upload")
