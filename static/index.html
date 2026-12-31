@@ -19,6 +19,7 @@ details{border-top:1px solid var(--line)}summary{display:grid;grid-template-colu
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:40px;margin:32px 0}
 .bar{display:grid;grid-template-columns:120px 1fr 44px;gap:12px;align-items:center;margin:8px 0}.bar i{display:block;height:14px;background:var(--blue)}.bar i.soft{background:#8da2e8}
 .scroll{overflow:auto;max-height:480px;margin-bottom:32px}table{border-collapse:collapse;width:100%}th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{position:sticky;top:0;background:var(--mist)}
+.pick{display:flex;flex-wrap:wrap;gap:24px}select{font:inherit;color:inherit;padding:8px;border:1px solid var(--line);margin-left:8px}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
@@ -70,12 +71,27 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   $("again").onclick=()=>uploadView(d);
   $("explore").onclick=async()=>{try{explore(await api("/dataset"),d)}catch(x){if($("msg"))$("msg").textContent=x.message}}}
 const grid=(head,rows)=>`<div class="scroll"><table><tr>${head.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+// Plotly is loaded only when the explorer is first opened, so the site starts fast
+let plotlyReady;
+const loadPlotly=()=>plotlyReady||=new Promise((ok,fail)=>{const s=document.createElement("script");
+  s.src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly-cartesian.min.js";s.onload=ok;s.onerror=()=>{plotlyReady=null;s.remove();fail()};document.head.append(s)});
+async function charts(t){const names=t.stats.map(r=>r[0]),x=$("cx"),y=$("cy"),hist=$("hist"),scat=$("scat");if(!names.length)return;
+  x.innerHTML=y.innerHTML=names.map(n=>`<option>${esc(n)}</option>`).join("");y.selectedIndex=names.length>1?1:0;
+  try{await loadPlotly()}catch{hist.textContent="Charts could not load. Check your connection and open the explorer again.";return}
+  if(!x.isConnected)return;
+  const num=v=>v.trim()===""||isNaN(+v)?null:+v,col=n=>t.rows.map(r=>num(r[t.columns.indexOf(n)])),ids=t.rows.map(r=>esc(r[t.columns.indexOf("id")]));
+  const layout=(title,xt,yt)=>({title:{text:title},xaxis:{title:{text:xt}},yaxis:{title:{text:yt}},font:{family:"Figtree",color:"#0c1c4d"},margin:{l:60,r:20,t:60,b:60},height:380});
+  const draw=()=>{const a=esc(x.value),b=esc(y.value),marker={color:"#1434a4",size:9};
+    Plotly.react(hist,[{type:"histogram",x:col(x.value),marker}],layout("Distribution of "+a,a,"Students"),{responsive:true});
+    Plotly.react(scat,[{type:"scatter",mode:"markers",x:col(x.value),y:col(y.value),text:ids,marker}],layout(a+" vs "+b,a,b),{responsive:true})};
+  x.onchange=y.onchange=draw;draw()}
 function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Dataset explorer</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
   <h2>Statistics</h2>${grid(["Column","Count","Min","Mean","Median","Max"],t.stats)}
+  <h2>Charts</h2><div class="pick"><label>Column<select id="cx"></select></label><label>Compare with<select id="cy"></select></label></div><div id="hist"></div><div id="scat"></div>
   <h2>Records</h2><input id="find" type="search" placeholder="Search any value" aria-label="Search records"><p id="count"></p><div id="records"></div></div>`;
   const draw=()=>{const q=$("find").value.trim().toLowerCase(),hits=t.rows.filter(r=>r.some(v=>v.toLowerCase().includes(q)));
     $("count").textContent=`${hits.length} matching`+(hits.length>100?", showing the first 100":"");$("records").innerHTML=grid(t.columns,hits.slice(0,100))};
-  $("find").oninput=draw;$("back").onclick=()=>show(d);draw()}
+  $("find").oninput=draw;charts(t);$("back").onclick=()=>show(d);draw()}
 async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
 token?start():auth(false);
 </script></html>
