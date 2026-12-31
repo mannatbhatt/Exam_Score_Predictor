@@ -20,10 +20,13 @@ details{border-top:1px solid var(--line)}summary{display:grid;grid-template-colu
 .bar{display:grid;grid-template-columns:120px 1fr 44px;gap:12px;align-items:center;margin:8px 0}.bar i{display:block;height:14px;background:var(--blue)}.bar i.soft{background:#8da2e8}
 .scroll{overflow:auto;max-height:480px;margin-bottom:32px}table{border-collapse:collapse;width:100%}th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{position:sticky;top:0;background:var(--mist)}
 .pick{display:flex;flex-wrap:wrap;gap:24px}select{font:inherit;color:inherit;padding:8px;border:1px solid var(--line);margin-left:8px}
+.loader{display:grid;place-content:center;justify-items:center;min-height:70vh;text-align:center}
+.loader i{width:180px;height:4px;margin:16px 0;background:linear-gradient(90deg,var(--blue) 40%,var(--mist) 0) 0/200% 100%;animation:load 1.2s linear infinite}
+@keyframes load{to{background-position:-200% 0}}@media(prefers-reduced-motion:reduce){.loader i{animation:none}}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
-<header><strong>Student Support</strong><div id="who"></div></header><main id="app"></main>
+<header><strong>Student Support</strong><div id="who"></div></header><main id="app"><div class="loader" role="status"><h2>Student Support</h2><i></i><p>Loading…</p></div></main>
 <script>
 const $=id=>document.getElementById(id),app=$("app");
 let token="",name="";try{token=localStorage.token||"";name=localStorage.name||""}catch{}
@@ -33,27 +36,32 @@ async function api(url,method="GET",body){
   const form=body instanceof FormData;
   const r=await fetch(url,{method,headers:{Authorization:token,...(body&&!form?{"Content-Type":"application/json"}:{})},body:body&&!form?JSON.stringify(body):body});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===401&&url!=="/login"){save("","");auth(false)}
+  if(!r.ok){if(r.status===401&&url!=="/login"){save("","");chooser()}
     throw Object.assign(Error(typeof j.detail==="string"?j.detail:"Enter a valid email and a password of 8 or more characters."),{status:r.status})}
   return j}
+let role="teacher",kind="teacher";
+function chooser(){$("who").innerHTML="";
+  app.innerHTML=`<div class="split"><h1>Are you a student or a teacher?</h1><div><p><button id="as-s">I am a student</button></p><p>See your score and update your study habits.</p><p><button id="as-t">I am a teacher</button></p><p>Upload class data and support your students.</p></div></div>`;
+  $("as-s").onclick=()=>{kind="student";auth(false)};$("as-t").onclick=()=>{kind="teacher";auth(false)}}
 function auth(signup,email="",note=""){$("who").innerHTML="";
-  app.innerHTML=`<div class="split"><h1>See which students need help first.</h1><form id="form"><h2>${signup?"Create account":"Log in"}</h2>
+  app.innerHTML=`<div class="split"><h1>See which students need help first.</h1><form id="form"><h2>${kind==="student"?"Student":"Teacher"}: ${signup?"create account":"log in"}</h2><button type="button" class="link" id="change">Change role</button>
   ${signup?'<input name="name" placeholder="Your name" aria-label="Your name" required>':""}
   <input name="email" type="email" placeholder="Email" aria-label="Email" required>
   <input name="password" type="password" placeholder="Password (8+ characters)" aria-label="Password" minlength="8" required>
   <p id="msg" role="alert"></p><button>${signup?"Create account":"Log in"}</button><br>
   <button type="button" class="link" id="swap">${signup?"I already have an account":"New here? Create an account"}</button></form></div>`;
   $("form").elements.email.value=email;$("msg").textContent=note;
-  $("swap").onclick=()=>auth(!signup,$("form").elements.email.value);
-  $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",Object.fromEntries(new FormData(e.target)));save(r.token,r.name);start()}catch(x){
+  $("change").onclick=chooser;$("swap").onclick=()=>auth(!signup,$("form").elements.email.value);
+  $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",{...Object.fromEntries(new FormData(e.target)),...(signup?{role:kind}:{})});save(r.token,r.name);start()}catch(x){
     if(!signup&&x.status===404){auth(true,e.target.elements.email.value,x.message);$("form").elements.name.focus()}else $("msg").textContent=x.message}}}
-function bar(){$("who").innerHTML=`${esc(name)} &nbsp; <button class="link" id="out">Log out</button>`;
-  $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");auth(false)}}
+function bar(){$("who").innerHTML=`${esc(name)} &nbsp; ${role==="teacher"?'<button class="link" id="nav-r">Results</button> &nbsp; <button class="link" id="nav-c">My class</button> &nbsp; ':""}<button class="link" id="out">Log out</button>`;
+  if(role==="teacher"){$("nav-r").onclick=start;$("nav-c").onclick=()=>classView().catch(x=>alert(x.message))}
+  $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");chooser()}}
 function uploadView(last){bar();
-  app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Columns needed: id, hours_studied, attendance, sleep_hours, previous_score, assignments_done.</p>${last?'<button class="link" id="back">View last results</button>':""}</div>
+  app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Your file needs these column names:</p><ul><li><b>id</b>: student ID</li><li><b>hours_studied</b>: study hours a day (0-10)</li><li><b>attendance</b>: percent (40-100)</li><li><b>sleep_hours</b>: hours a night (3-10)</li><li><b>previous_score</b>: last exam (20-100)</li><li><b>assignments_done</b>: percent (0-100)</li></ul>${last?'<button class="link" id="back">View last results</button>':""}</div>
   <div><label class="drop" id="drop">Drop a file here or choose one<input type="file" id="file" accept=".csv,.xlsx,.xls,.pdf"></label><p id="msg" role="alert"></p></div></div>`;
   const send=async f=>{if(!f)return;$("msg").textContent="Reading "+f.name+"…";const d=new FormData();d.append("file",f);
-    try{show(await api("/upload","POST",d))}catch(x){if($("msg"))$("msg").textContent=x.message;$("file").value=""}};
+    try{const r=await api("/upload","POST",d);show(r);$("msg").style.color="var(--blue)";$("msg").textContent="Upload complete: "+r.students.length+" students."}catch(x){if($("msg"))$("msg").textContent=x.message;$("file").value=""}};
   const drop=$("drop");$("file").onchange=e=>send(e.target.files[0]);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};drop.ondragleave=()=>drop.classList.remove("over");
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");send(e.dataTransfer.files[0])};
@@ -72,11 +80,11 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
   <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
   <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
-  <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
-  <label>Category<select id="cat">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
-  <button id="again">Upload another file</button> <button id="explore">Explore dataset</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
+  <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip" title="Choose a student">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
+  <label>Category<select id="cat" title="Choose what to improve">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
+  <button id="again">Upload another file</button> <button id="explore">View student records</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
-  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of a score under 50: ${x.fail_chance}%. Overall: ${x.group}.<br>What raises or lowers this score (marks, compared with a typical student): ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
   const tip=()=>{const x=s[$("who-tip").selectedIndex],k=$("cat").value,c=TIPS[k],v=x.tips[k];
     $("tip").innerHTML=`<p>Now: <strong>${v.now} ${c.unit}</strong></p>`+(v.add>0?`<p>Goal: ${+(v.now+v.add).toFixed(1)} ${c.unit}. Estimated change: about +${v.gain} marks.</p><ul>${c.ideas.map(i=>`<li>${i}</li>`).join("")}</ul>`:`<p>Already on track. ${c.keep}</p>`)};
   $("who-tip").onchange=$("cat").onchange=tip;tip();
@@ -97,13 +105,33 @@ async function charts(t){const names=t.stats.map(r=>r[0]),x=$("cx"),y=$("cy"),hi
     Plotly.react(hist,[{type:"histogram",x:col(x.value),marker}],layout("Distribution of "+a,a,"Students"),{responsive:true});
     Plotly.react(scat,[{type:"scatter",mode:"markers",x:col(x.value),y:col(y.value),text:ids,marker}],layout(a+" vs "+b,a,b),{responsive:true})};
   x.onchange=y.onchange=draw;draw()}
-function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Dataset explorer</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
-  <h2>Statistics</h2>${grid(["Column","Count","Min","Mean","Median","Max"],t.stats)}
+function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Student records</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
+  <h2>Statistics</h2>${grid(["Measure","Students","Lowest","Average","Middle value","Highest"],t.stats)}
   <h2>Charts</h2><div class="pick"><label>Column<select id="cx"></select></label><label>Compare with<select id="cy"></select></label></div><div id="hist"></div><div id="scat"></div>
   <h2>Records</h2><input id="find" type="search" placeholder="Search any value" aria-label="Search records"><p id="count"></p><div id="records"></div></div>`;
   const draw=()=>{const q=$("find").value.trim().toLowerCase(),hits=t.rows.filter(r=>r.some(v=>v.toLowerCase().includes(q)));
     $("count").textContent=`${hits.length} matching`+(hits.length>100?", showing the first 100":"");$("records").innerHTML=grid(t.columns,hits.slice(0,100))};
   $("find").oninput=draw;charts(t);$("back").onclick=()=>show(d);draw()}
-async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
-token?start():auth(false);
+const loading=text=>app.innerHTML=`<div class="loader" role="status"><h2>Student Support</h2><i></i><p id="wait">${text}</p></div>`;
+async function classView(){const c=await api("/class");bar();
+  app.innerHTML=`<div style="padding-block:48px"><h1>My class</h1><p>Share this class code with your students:</p><div class="stats"><b>${c.code}</b></div><p id="msg" role="alert"></p><h2>Students</h2>${c.members.length?"":"<p>No one has joined yet.</p>"}
+  ${c.members.map((m,i)=>`<p><strong>${esc(m.name)}</strong> (${esc(m.email)}), ID ${esc(m.student)}${m.known?"":" - not in your file"}: ${m.status} ${m.status==="pending"?`<button data-i="${i}" data-a="1">Approve</button>`:""} <button class="link" data-i="${i}" data-a="">Remove</button></p>`).join("")}</div>`;
+  app.querySelectorAll("[data-i]").forEach(b=>b.onclick=async()=>{try{await api("/class","POST",{email:c.members[b.dataset.i].email,approve:!!b.dataset.a});classView()}catch(x){$("msg").textContent=x.message}})}
+function studentView(d,note=""){bar();const page=h=>app.innerHTML=`<div style="padding-block:48px;max-width:640px">${h}<p id="msg" role="alert">${note}</p></div>`;
+  if(d.status==="none"){page(`<h1>Join your class</h1><form id="join"><input name="code" placeholder="Class code from your teacher" aria-label="Class code" required><input name="student" placeholder="Your student ID" aria-label="Student ID" required><button>Join class</button></form>`);
+    $("join").onsubmit=async e=>{e.preventDefault();try{await api("/join","POST",Object.fromEntries(new FormData(e.target)));start()}catch(x){$("msg").textContent=x.message}};return}
+  if(d.status!=="ok"){page(`<h1>${d.status==="pending"?"Waiting for your teacher":"No record yet"}</h1><p>${d.status==="pending"?"Your teacher needs to approve your request.":"Ask your teacher to add ID "+esc(d.id)+" to the class file."}</p><button id="retry">Check again</button>`);$("retry").onclick=start;return}
+  const f=(k,l,a,z)=>`<label>${l}<input name="${k}" type="number" min="${a}" max="${z}" step="any" value="${d.habits[k]}" required></label>`;
+  page(`<h1>Your predicted score: ${d.score}</h1><p>Likely range ${d.low} to ${d.high}. Expected with the steps below: ${d.expected}. This is an estimate from made-up training data.</p>
+  <h2>Your next steps</h2><ul>${d.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")||"<li>Keep up your current habits.</li>"}</ul>
+  <h2>Your data</h2>${bars([["Attendance %",d.habits.attendance],["Assignments %",d.habits.assignments_done],["Last score",d.habits.previous_score]])}
+  <form id="mine">${f("hours_studied","Study hours a day",0,10)}${f("sleep_hours","Sleep hours a night",3,10)}${f("assignments_done","Assignments done (%)",0,100)}<button value="">Preview score</button> <button value="1">Save for my teacher</button></form>`);
+  $("mine").onsubmit=async e=>{e.preventDefault();const keep=!!e.submitter.value,body={...Object.fromEntries(new FormData(e.target)),save:keep};
+    try{studentView(await api("/me","POST",body),keep?"Saved. Your teacher can see the update.":"Preview only. Nothing was saved.")}catch(x){$("msg").textContent=x.message}}}
+async function start(){loading("Opening your results…");
+  const slow=setTimeout(()=>{if($("wait"))$("wait").textContent="Still working. The server may be waking up."},5000);
+  try{role=(await api("/whoami")).role;if(role==="student")studentView(await api("/me"));else{const d=await api("/results");d?show(d):uploadView()}}
+  catch(x){if(token&&x.status===403){bar();app.innerHTML='<div class="loader" role="status"><h2>Almost there</h2><p>'+esc(x.message)+'</p><button id="retry">Check again</button></div>';$("retry").onclick=start}else if(token){app.innerHTML='<div class="loader" role="alert"><p>We could not load your results.</p><button id="retry">Try again</button></div>';$("retry").onclick=start}}
+  finally{clearTimeout(slow)}}
+token?start():chooser();
 </script></html>
