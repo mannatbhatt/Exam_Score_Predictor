@@ -18,6 +18,7 @@ details{border-top:1px solid var(--line)}summary{display:grid;grid-template-colu
 .track{height:6px;background:var(--mist)}.track i{display:block;height:100%;background:var(--blue)}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:40px;margin:32px 0}
 .bar{display:grid;grid-template-columns:120px 1fr 44px;gap:12px;align-items:center;margin:8px 0}.bar i{display:block;height:14px;background:var(--blue)}.bar i.soft{background:#8da2e8}
+.scroll{overflow:auto;max-height:480px;margin-bottom:32px}table{border-collapse:collapse;width:100%}th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{position:sticky;top:0;background:var(--mist)}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
@@ -63,10 +64,18 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
   <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
   <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
-  <button id="again">Upload another file</button><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
+  <button id="again">Upload another file</button> <button id="explore">Explore dataset</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
   <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
-  $("again").onclick=()=>uploadView(d)}
+  $("again").onclick=()=>uploadView(d);
+  $("explore").onclick=async()=>{try{explore(await api("/dataset"),d)}catch(x){if($("msg"))$("msg").textContent=x.message}}}
+const grid=(head,rows)=>`<div class="scroll"><table><tr>${head.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Dataset explorer</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
+  <h2>Statistics</h2>${grid(["Column","Count","Min","Mean","Median","Max"],t.stats)}
+  <h2>Records</h2><input id="find" type="search" placeholder="Search any value" aria-label="Search records"><p id="count"></p><div id="records"></div></div>`;
+  const draw=()=>{const q=$("find").value.trim().toLowerCase(),hits=t.rows.filter(r=>r.some(v=>v.toLowerCase().includes(q)));
+    $("count").textContent=`${hits.length} matching`+(hits.length>100?", showing the first 100":"");$("records").innerHTML=grid(t.columns,hits.slice(0,100))};
+  $("find").oninput=draw;$("back").onclick=()=>show(d);draw()}
 async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
 token?start():auth(false);
 </script></html>

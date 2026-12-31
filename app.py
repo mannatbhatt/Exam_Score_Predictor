@@ -1,5 +1,5 @@
 import hashlib, hmac, io, json, os, secrets, sqlite3, threading, time
-import psycopg
+from psycopg_pool import ConnectionPool
 import pandas as pd
 import pdfplumber
 from fastapi import FastAPI, Header, HTTPException, UploadFile, Depends
@@ -13,11 +13,14 @@ app = FastAPI()
 URL = os.environ.get("DATABASE_URL")
 local = None if URL else sqlite3.connect("data.db", check_same_thread=False)
 lock = threading.Lock()
+# Reuse open connections: making a new one for every query is slow.
+pool = ConnectionPool(URL, min_size=1, max_size=4, check=ConnectionPool.check_connection,
+                      kwargs={"sslmode": "require", "prepare_threshold": None, "autocommit": True}) if URL else None
 
 def query(sql, args=()):
     """Run one statement and return its first row, or None."""
     if URL:
-        with psycopg.connect(URL, sslmode="require", prepare_threshold=None) as con:
+        with pool.connection() as con:
             cur = con.execute(sql.replace("?", "%s"), args)
             return cur.fetchone() if cur.description else None
     with lock:
@@ -29,7 +32,8 @@ def query(sql, args=()):
 blob = "BYTEA" if URL else "BLOB"
 for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}, password {blob}",
                        "tokens": "token TEXT PRIMARY KEY, email TEXT, expires DOUBLE PRECISION",
-                       "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT"}.items():
+                       "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT",
+                       "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
     query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
     if URL:  # blocks Supabase's public API; this server still has access
         query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -134,7 +138,8 @@ def parse(name, raw):
             rows[str(r["id"]).strip()] = Features(**{k: r[k] for k in m.FEATURES}).model_dump()
         except ValueError:
             raise HTTPException(400, f"Student row {n} has a blank or out-of-range value.")
-    return rows
+    table = d.fillna("").astype(str)
+    return rows, {"columns": list(table.columns), "rows": table.values.tolist()}
 
 # factor: (realistic step, target ceiling, action text)
 STEPS = {"hours_studied": (2, 10, "Study {} more hours"), "attendance": (10, 100, "Raise attendance by {} points"),
@@ -162,12 +167,29 @@ def upload(file: UploadFile, u=Depends(current)):
     raw = file.file.read(5_000_001)
     if len(raw) > 5_000_000:
         raise HTTPException(400, "The file is larger than 5 MB.")
-    rows = parse(file.filename or "", raw)
+    rows, table = parse(file.filename or "", raw)
     query("INSERT INTO uploads VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET filename=excluded.filename, rows=excluded.rows",
           (u[0], file.filename, json.dumps(rows)))
+    query("INSERT INTO datasets VALUES(?,?) ON CONFLICT(email) DO UPDATE SET data=excluded.data",
+          (u[0], json.dumps(table)))
     return report(file.filename, rows)
 
 @app.get("/results")
 def results(u=Depends(current)):
     row = query("SELECT filename, rows FROM uploads WHERE email=?", (u[0],))
     return report(row[0], json.loads(row[1])) if row else None
+
+@app.get("/dataset")
+def dataset(u=Depends(current)):
+    row = query("SELECT data FROM datasets WHERE email=?", (u[0],))
+    if not row:
+        raise HTTPException(404, "Upload your file again to explore it.")
+    table = json.loads(row[0])
+    d = pd.DataFrame(table["rows"], columns=table["columns"])
+    stats = []
+    for i, name in enumerate(d.columns):
+        values = pd.to_numeric(d.iloc[:, i].replace("", None), errors="coerce").dropna()
+        if name != "id" and len(values):
+            stats.append([name, len(values), *[round(float(v), 2) for v in
+                          (values.min(), values.mean(), values.median(), values.max())]])
+    return {**table, "stats": stats}
