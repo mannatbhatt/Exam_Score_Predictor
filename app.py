@@ -87,8 +87,10 @@ def signup(b: Signup):
 def login(b: Login):
     email = b.email.strip().lower()
     row = query("SELECT name, salt, password FROM users WHERE email=?", (email,))
-    if not row or not hmac.compare_digest(row[2], hashed(b.password, row[1])):
-        raise HTTPException(401, "Wrong email or password")
+    if not row:
+        raise HTTPException(404, "No account uses this email. Create one below.")
+    if not hmac.compare_digest(row[2], hashed(b.password, row[1])):
+        raise HTTPException(401, "Incorrect password. Please try again.")
     return start_session(email, row[0])
 
 @app.post("/logout")

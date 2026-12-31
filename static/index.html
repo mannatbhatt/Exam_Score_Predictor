@@ -34,17 +34,19 @@ async function api(url,method="GET",body){
   const r=await fetch(url,{method,headers:{Authorization:token,...(body&&!form?{"Content-Type":"application/json"}:{})},body:body&&!form?JSON.stringify(body):body});
   const j=await r.json().catch(()=>({}));
   if(!r.ok){if(r.status===401&&url!=="/login"){save("","");auth(false)}
-    throw Error(typeof j.detail==="string"?j.detail:"Enter a valid email and a password of 8 or more characters.")}
+    throw Object.assign(Error(typeof j.detail==="string"?j.detail:"Enter a valid email and a password of 8 or more characters."),{status:r.status})}
   return j}
-function auth(signup){$("who").innerHTML="";
+function auth(signup,email="",note=""){$("who").innerHTML="";
   app.innerHTML=`<div class="split"><h1>See which students need help first.</h1><form id="form"><h2>${signup?"Create account":"Log in"}</h2>
   ${signup?'<input name="name" placeholder="Your name" aria-label="Your name" required>':""}
   <input name="email" type="email" placeholder="Email" aria-label="Email" required>
   <input name="password" type="password" placeholder="Password (8+ characters)" aria-label="Password" minlength="8" required>
   <p id="msg" role="alert"></p><button>${signup?"Create account":"Log in"}</button><br>
   <button type="button" class="link" id="swap">${signup?"I already have an account":"New here? Create an account"}</button></form></div>`;
-  $("swap").onclick=()=>auth(!signup);
-  $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",Object.fromEntries(new FormData(e.target)));save(r.token,r.name);start()}catch(x){$("msg").textContent=x.message}}}
+  $("form").elements.email.value=email;$("msg").textContent=note;
+  $("swap").onclick=()=>auth(!signup,$("form").elements.email.value);
+  $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",Object.fromEntries(new FormData(e.target)));save(r.token,r.name);start()}catch(x){
+    if(!signup&&x.status===404){auth(true,e.target.elements.email.value,x.message);$("form").elements.name.focus()}else $("msg").textContent=x.message}}}
 function bar(){$("who").innerHTML=`${esc(name)} &nbsp; <button class="link" id="out">Log out</button>`;
   $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");auth(false)}}
 function uploadView(last){bar();
