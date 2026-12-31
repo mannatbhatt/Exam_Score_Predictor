@@ -34,7 +34,8 @@ for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}
                        "tokens": "token TEXT PRIMARY KEY, email TEXT, expires DOUBLE PRECISION",
                        "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT",
                        "roles": "email TEXT PRIMARY KEY, role TEXT", "classes": "teacher TEXT PRIMARY KEY, code TEXT UNIQUE",
-  "members": "email TEXT PRIMARY KEY, teacher TEXT, student TEXT, status TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
+  "members": "email TEXT PRIMARY KEY, teacher TEXT, student TEXT, status TEXT", "notes": "id TEXT PRIMARY KEY, teacher TEXT, message TEXT, at DOUBLE PRECISION, seen INTEGER",
+  "tasks": "id TEXT PRIMARY KEY, teacher TEXT, student TEXT, note TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
     query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
     if URL:  # blocks Supabase's public API; this server still has access
         query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -180,7 +181,7 @@ def plan(f):
     return {"actions": [{"text": t, "gain": g} for g, _, _, t in best], "expected": after, "tips": tips}
 
 def report(filename, rows):
-    out = [{"id": i, **m.predict(f), **insights.student(f), **plan(f)} for i, f in rows.items()]
+    out = [{"id": i, **m.predict(f), **insights.student(f), **plan(f), "last": f["previous_score"]} for i, f in rows.items()]
     return {"filename": filename, "error": round(m.MAE, 1), "students": sorted(out, key=lambda s: s["score"])}
 
 @app.post("/upload")
@@ -271,8 +272,17 @@ def join(j: Join, u=Depends(student)):
     owner = query("SELECT teacher FROM classes WHERE code=?", (j.code.strip().upper(),))
     if not owner:
         raise HTTPException(404, "That class code was not found.")
-    query("INSERT INTO members VALUES(?,?,?,'pending') ON CONFLICT(email) DO UPDATE SET teacher=excluded.teacher, student=excluded.student, status='pending'",
-          (u[0], owner[0], j.student.strip()))
+    sid = j.student.strip()
+    if query("SELECT 1 FROM members WHERE email=? AND status='approved'", (u[0],)):
+        raise HTTPException(409, "You are already in a class.")
+    if sid not in class_rows(owner[0]):
+        raise HTTPException(404, "That student ID is not in this class.")
+    with write_lock:
+        if query("SELECT 1 FROM members WHERE teacher=? AND student=? AND status='approved'", (owner[0], sid)):
+            raise HTTPException(409, "That student ID is already taken. Ask your teacher.")
+        query("INSERT INTO members VALUES(?,?,?,'approved') ON CONFLICT(email) DO UPDATE SET teacher=excluded.teacher, student=excluded.student, status='approved'",
+              (u[0], owner[0], sid))
+    notify(owner[0], f"{u[1]} ({u[0]}) joined as {sid}.")
     return {"ok": True}
 
 def mine(email):
@@ -287,13 +297,17 @@ def mine(email):
         return {"status": "missing", "id": sid}, None, None
     return None, owner, sid
 
-def card(sid, habits):
-    return {"status": "ok", "habits": habits, **report("", {sid: habits})["students"][0]}
+def notify(owner, message):
+    query("INSERT INTO notes VALUES(?,?,?,?,0)", (secrets.token_hex(8), owner, message, time.time()))
+
+def card(owner, sid, habits):
+    tasks = query("SELECT note FROM tasks WHERE teacher=? AND student=?", (owner, sid), many=True)
+    return {"status": "ok", "tasks": [t[0] for t in tasks], "habits": habits, **report("", {sid: habits})["students"][0]}
 
 @app.get("/me")
 def me(u=Depends(student)):
     problem, owner, sid = mine(u[0])
-    return problem or card(sid, class_rows(owner)[sid])
+    return problem or card(owner, sid, class_rows(owner)[sid])
 
 @app.post("/me")
 def update_me(h: Habits, u=Depends(student)):
@@ -303,6 +317,7 @@ def update_me(h: Habits, u=Depends(student)):
             raise HTTPException(403, "You do not have a class record yet.")
         rows = class_rows(owner)
         changes = h.model_dump(exclude={"save"})
+        old = dict(rows[sid])
         rows[sid].update(changes)
         if h.save:
             query("UPDATE uploads SET rows=? WHERE email=?", (json.dumps(rows), owner))
@@ -314,4 +329,36 @@ def update_me(h: Habits, u=Depends(student)):
                         for k, v in changes.items():
                             r[t["columns"].index(k)] = f"{v:g}"
                 query("UPDATE datasets SET data=? WHERE email=?", (json.dumps(t), owner))
-    return card(sid, rows[sid])
+            diff = [f"{k.replace('_', ' ')} {old[k]:g} to {v:g}" for k, v in changes.items() if old[k] != v]
+            if diff:
+                notify(owner, f"{sid} updated {', '.join(diff)}. Predicted score {m.predict(old)['score']} to {m.predict(rows[sid])['score']}.")
+    return card(owner, sid, rows[sid])
+
+class Task(BaseModel):
+    student: str = Field(min_length=1, max_length=40)
+    note: str = Field(min_length=1, max_length=300)
+
+@app.get("/notes")
+def notes(u=Depends(teacher)):
+    found = query("SELECT message, at, seen FROM notes WHERE teacher=? ORDER BY at DESC LIMIT 50", (u[0],), many=True)
+    return [{"message": x, "at": at, "seen": seen} for x, at, seen in found]
+
+@app.post("/notes/seen")
+def seen(u=Depends(teacher)):
+    query("UPDATE notes SET seen=1 WHERE teacher=?", (u[0],))
+    return {"ok": True}
+
+@app.get("/tasks")
+def tasks(u=Depends(teacher)):
+    found = query("SELECT id, student, note FROM tasks WHERE teacher=?", (u[0],), many=True)
+    return [{"id": i, "student": s, "note": n} for i, s, n in found]
+
+@app.post("/tasks")
+def add_task(t: Task, u=Depends(teacher)):
+    query("INSERT INTO tasks VALUES(?,?,?,?)", (secrets.token_hex(8), u[0], t.student, t.note.strip()))
+    return {"ok": True}
+
+@app.delete("/tasks/{tid}")
+def delete_task(tid: str, u=Depends(teacher)):
+    query("DELETE FROM tasks WHERE id=? AND teacher=?", (tid, u[0]))
+    return {"ok": True}

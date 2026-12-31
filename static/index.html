@@ -54,8 +54,9 @@ function auth(signup,email="",note=""){$("who").innerHTML="";
   $("change").onclick=chooser;$("swap").onclick=()=>auth(!signup,$("form").elements.email.value);
   $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",{...Object.fromEntries(new FormData(e.target)),...(signup?{role:kind}:{})});save(r.token,r.name);start()}catch(x){
     if(!signup&&x.status===404){auth(true,e.target.elements.email.value,x.message);$("form").elements.name.focus()}else $("msg").textContent=x.message}}}
-function bar(){$("who").innerHTML=`${esc(name)} &nbsp; ${role==="teacher"?'<button class="link" id="nav-r">Results</button> &nbsp; <button class="link" id="nav-c">My class</button> &nbsp; ':""}<button class="link" id="out">Log out</button>`;
+function bar(){$("who").innerHTML=`${esc(name)} &nbsp; ${role==="teacher"?'<button class="link" id="nav-r">Results</button> &nbsp; <button class="link" id="nav-c">My class</button> &nbsp; <button class="link" id="nav-n">Notifications</button> &nbsp; ':""}<button class="link" id="out">Log out</button>`;
   if(role==="teacher"){$("nav-r").onclick=start;$("nav-c").onclick=()=>classView().catch(x=>alert(x.message))}
+  if(role==="teacher"){$("nav-n").onclick=()=>notesView().catch(x=>alert(x.message));badge()}
   $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");chooser()}}
 function uploadView(last){bar();
   app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Your file needs these column names:</p><ul><li><b>id</b>: student ID</li><li><b>hours_studied</b>: study hours a day (0-10)</li><li><b>attendance</b>: percent (40-100)</li><li><b>sleep_hours</b>: hours a night (3-10)</li><li><b>previous_score</b>: last exam (20-100)</li><li><b>assignments_done</b>: percent (0-100)</li></ul>${last?'<button class="link" id="back">View last results</button>':""}</div>
@@ -78,16 +79,20 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   <div class="stats">${[["Students",s.length],["High risk",n("High")],["Medium risk",n("Medium")],["Low risk",n("Low")]].map(([l,v])=>`<div><b>${v}</b>${l}</div>`).join("")}</div>
   <div class="charts">
   <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
-  <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
   <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
   <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip" title="Choose a student">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
   <label>Category<select id="cat" title="Choose what to improve">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
+  <h2>Scores by student</h2><p>Last exam is the actual score. The other two are estimates.</p><div id="scorebar"></div>
+  <section><h2>Give a suggestion</h2><div class="pick"><label>Student<select id="t-who">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
+  <label>Suggestion<select id="t-pick">${["Attend extra maths class","Study one more hour a day","Complete pending assignments","Improve attendance","Sleep at least 8 hours","Other"].map(o=>`<option>${o}</option>`).join("")}</select></label></div>
+  <input id="t-own" maxlength="300" placeholder="Type your suggestion" aria-label="Your own suggestion" hidden><button id="t-add">Assign</button><div id="t-list"></div></section>
   <button id="again">Upload another file</button> <button id="explore">View student records</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
-  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of a score under 50: ${x.fail_chance}%. Overall: ${x.group}.<br>What raises or lowers this score (marks, compared with a typical student): ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  <div>${bars([["Last exam (actual)",x.last,1],["Predicted",x.score],["After actions",x.expected]])}${x.actions.length?`<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of a score under 50: ${x.fail_chance}%. Overall: ${x.group}.<br>What raises or lowers this score (marks, compared with a typical student): ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
   const tip=()=>{const x=s[$("who-tip").selectedIndex],k=$("cat").value,c=TIPS[k],v=x.tips[k];
     $("tip").innerHTML=`<p>Now: <strong>${v.now} ${c.unit}</strong></p>`+(v.add>0?`<p>Goal: ${+(v.now+v.add).toFixed(1)} ${c.unit}. Estimated change: about +${v.gain} marks.</p><ul>${c.ideas.map(i=>`<li>${i}</li>`).join("")}</ul>`:`<p>Already on track. ${c.keep}</p>`)};
   $("who-tip").onchange=$("cat").onchange=tip;tip();
+  scoreChart(s);taskBox();
   $("again").onclick=()=>uploadView(d);
   $("explore").onclick=async()=>{try{explore(await api("/dataset"),d)}catch(x){if($("msg"))$("msg").textContent=x.message}}}
 const grid=(head,rows)=>`<div class="scroll"><table><tr>${head.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
@@ -113,6 +118,23 @@ function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id=
     $("count").textContent=`${hits.length} matching`+(hits.length>100?", showing the first 100":"");$("records").innerHTML=grid(t.columns,hits.slice(0,100))};
   $("find").oninput=draw;charts(t);$("back").onclick=()=>show(d);draw()}
 const loading=text=>app.innerHTML=`<div class="loader" role="status"><h2>Student Support</h2><i></i><p id="wait">${text}</p></div>`;
+async function badge(){if(role!=="teacher"||!token||!$("nav-n"))return;
+  try{const c=(await api("/notes")).filter(n=>!n.seen).length;if($("nav-n"))$("nav-n").textContent="Notifications"+(c?` (${c})`:"")}catch{}}
+setInterval(badge,30000);
+async function notesView(){const list=await api("/notes");await api("/notes/seen","POST");bar();
+  app.innerHTML=`<div style="padding-block:48px"><h1>Notifications</h1>${list.map(n=>`<p>${n.seen?"":"<strong>New:</strong> "}${esc(n.message)}<br><small>${new Date(n.at*1000).toLocaleString()}</small></p>`).join("")||"<p>Nothing yet.</p>"}</div>`}
+async function scoreChart(s){const box=$("scorebar"),top=s.slice(0,30);
+  try{await loadPlotly()}catch{box.textContent="The chart could not load.";return}
+  if(!box.isConnected)return;
+  Plotly.react(box,[["Last exam (actual)","last","#0c1c4d"],["Predicted","score","#1434a4"],["After actions","expected","#8da2e8"]].map(([name,k,color])=>({type:"bar",name,x:top.map(x=>esc(x.id)),y:top.map(x=>x[k]),marker:{color}})),
+    {barmode:"group",height:400,margin:{l:40,r:10,t:10,b:60},xaxis:{type:"category"},yaxis:{range:[0,100]},legend:{orientation:"h",y:1.15}},{responsive:true})}
+async function taskBox(){const pick=$("t-pick"),own=$("t-own");pick.onchange=()=>own.hidden=pick.value!=="Other";
+  const load=async()=>{const list=await api("/tasks"),box=$("t-list");if(!box)return;
+    box.innerHTML=list.map(t=>`<p>${esc(t.student)}: ${esc(t.note)} <button class="link" data-id="${t.id}">Remove</button></p>`).join("");
+    box.querySelectorAll("[data-id]").forEach(b=>b.onclick=async()=>{await api("/tasks/"+b.dataset.id,"DELETE");load()})};
+  $("t-add").onclick=async()=>{const note=(pick.value==="Other"?own.value:pick.value).trim();if(!note){own.focus();return}
+    await api("/tasks","POST",{student:$("t-who").value,note});own.value="";load()};
+  load()}
 async function classView(){const c=await api("/class");bar();
   app.innerHTML=`<div style="padding-block:48px"><h1>My class</h1><p>Share this class code with your students:</p><div class="stats"><b>${c.code}</b></div><p id="msg" role="alert"></p><h2>Students</h2>${c.members.length?"":"<p>No one has joined yet.</p>"}
   ${c.members.map((m,i)=>`<p><strong>${esc(m.name)}</strong> (${esc(m.email)}), ID ${esc(m.student)}${m.known?"":" - not in your file"}: ${m.status} ${m.status==="pending"?`<button data-i="${i}" data-a="1">Approve</button>`:""} <button class="link" data-i="${i}" data-a="">Remove</button></p>`).join("")}</div>`;
@@ -122,7 +144,7 @@ function studentView(d,note=""){bar();const page=h=>app.innerHTML=`<div style="p
     $("join").onsubmit=async e=>{e.preventDefault();try{await api("/join","POST",Object.fromEntries(new FormData(e.target)));start()}catch(x){$("msg").textContent=x.message}};return}
   if(d.status!=="ok"){page(`<h1>${d.status==="pending"?"Waiting for your teacher":"No record yet"}</h1><p>${d.status==="pending"?"Your teacher needs to approve your request.":"Ask your teacher to add ID "+esc(d.id)+" to the class file."}</p><button id="retry">Check again</button>`);$("retry").onclick=start;return}
   const f=(k,l,a,z)=>`<label>${l}<input name="${k}" type="number" min="${a}" max="${z}" step="any" value="${d.habits[k]}" required></label>`;
-  page(`<h1>Your predicted score: ${d.score}</h1><p>Likely range ${d.low} to ${d.high}. Expected with the steps below: ${d.expected}. This is an estimate from made-up training data.</p>
+  page(`<h1>Your scores</h1>${bars([["Last exam (actual)",d.last,1],["Predicted now",d.score],["After actions",d.expected]])}<h2>From your teacher</h2><ul>${d.tasks.map(t=>`<li>${esc(t)}</li>`).join("")||"<li>Nothing assigned yet.</li>"}</ul><p>Likely range ${d.low} to ${d.high}. Expected with the steps below: ${d.expected}. This is an estimate from made-up training data.</p>
   <h2>Your next steps</h2><ul>${d.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")||"<li>Keep up your current habits.</li>"}</ul>
   <h2>Your data</h2>${bars([["Attendance %",d.habits.attendance],["Assignments %",d.habits.assignments_done],["Last score",d.habits.previous_score]])}
   <form id="mine">${f("hours_studied","Study hours a day",0,10)}${f("sleep_hours","Sleep hours a night",3,10)}${f("assignments_done","Assignments done (%)",0,100)}<button value="">Preview score</button> <button value="1">Save for my teacher</button></form>`);
