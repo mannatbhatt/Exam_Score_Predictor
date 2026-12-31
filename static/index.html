@@ -108,7 +108,7 @@ function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id=
 async function start(){app.innerHTML='<div class="loader" role="status"><h2>Student Support</h2><i></i><p id="wait">Opening your results...</p></div>';
   const slow=setTimeout(()=>{if($("wait"))$("wait").textContent="Still working. The server may be waking up."},5000);
   try{const d=await api("/results");d?show(d):uploadView()}
-  catch(x){if(token){app.innerHTML='<div class="loader" role="alert"><p>We could not load your results.</p><button id="retry">Try again</button></div>';$("retry").onclick=start}}
+  catch(x){if(token&&x.status===403){bar();app.innerHTML='<div class="loader" role="status"><h2>Almost there</h2><p>'+esc(x.message)+'</p><button id="retry">Check again</button></div>';$("retry").onclick=start}else if(token){app.innerHTML='<div class="loader" role="alert"><p>We could not load your results.</p><button id="retry">Try again</button></div>';$("retry").onclick=start}}
   finally{clearTimeout(slow)}}
 token?start():auth(false);
 </script></html>

@@ -33,10 +33,15 @@ blob = "BYTEA" if URL else "BLOB"
 for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}, password {blob}",
                        "tokens": "token TEXT PRIMARY KEY, email TEXT, expires DOUBLE PRECISION",
                        "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT",
-                       "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
+                       "roles": "email TEXT PRIMARY KEY, role TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
     query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
     if URL:  # blocks Supabase's public API; this server still has access
         query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+
+# Once only: accounts made before roles existed become teachers
+if not query("SELECT 1 FROM roles WHERE email=?", ("_migrated",)):
+    query("INSERT INTO roles SELECT email, 'teacher' FROM users WHERE true ON CONFLICT(email) DO NOTHING")
+    query("INSERT INTO roles VALUES(?,?) ON CONFLICT(email) DO NOTHING", ("_migrated", "system"))
 
 class Login(BaseModel):
     email: str = Field(pattern=r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$")
@@ -64,11 +69,16 @@ def start_session(email, name):
     return {"token": token, "name": name}
 
 def current(authorization: str = Header("")):
-    row = query("SELECT u.email, u.name FROM tokens t JOIN users u USING(email) WHERE token=? AND expires>?",
+    row = query("SELECT u.email, u.name, r.role FROM tokens t JOIN users u USING(email) LEFT JOIN roles r ON r.email=u.email WHERE token=? AND expires>?",
                      (digest(authorization), time.time()))
     if not row:
         raise HTTPException(401, "Please log in again")
     return row
+
+def teacher(u=Depends(current)):
+    if u[2] != "teacher":
+        raise HTTPException(403, "Your account is waiting for teacher approval.")
+    return u
 
 @app.get("/")
 def home():
@@ -77,6 +87,9 @@ def home():
 @app.post("/signup")
 def signup(b: Signup):
     email, salt = b.email.strip().lower(), secrets.token_bytes(16)
+    if query("SELECT 1 FROM users WHERE email=?", (email,)):
+        raise HTTPException(409, "That email already has an account. Log in instead.")
+    query("INSERT INTO roles VALUES(?,'pending') ON CONFLICT(email) DO UPDATE SET role='pending'", (email,))
     added = query("INSERT INTO users VALUES(?,?,?,?) ON CONFLICT(email) DO NOTHING RETURNING email",
                   (email, b.name, salt, hashed(b.password, salt)))
     if not added:
@@ -169,7 +182,7 @@ def report(filename, rows):
     return {"filename": filename, "error": round(m.MAE, 1), "students": sorted(out, key=lambda s: s["score"])}
 
 @app.post("/upload")
-def upload(file: UploadFile, u=Depends(current)):
+def upload(file: UploadFile, u=Depends(teacher)):
     raw = file.file.read(5_000_001)
     if len(raw) > 5_000_000:
         raise HTTPException(400, "The file is larger than 5 MB.")
@@ -181,12 +194,12 @@ def upload(file: UploadFile, u=Depends(current)):
     return report(file.filename, rows)
 
 @app.get("/results")
-def results(u=Depends(current)):
+def results(u=Depends(teacher)):
     row = query("SELECT filename, rows FROM uploads WHERE email=?", (u[0],))
     return report(row[0], json.loads(row[1])) if row else None
 
 @app.get("/dataset")
-def dataset(u=Depends(current)):
+def dataset(u=Depends(teacher)):
     row = query("SELECT data FROM datasets WHERE email=?", (u[0],))
     if not row:
         raise HTTPException(404, "Upload your file again to explore it.")
