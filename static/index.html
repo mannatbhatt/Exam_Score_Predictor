@@ -107,7 +107,8 @@ async function charts(t){const names=t.stats.map(r=>r[0]),x=$("cx"),y=$("cy"),hi
   const num=v=>v.trim()===""||isNaN(+v)?null:+v,col=n=>t.rows.map(r=>num(r[t.columns.indexOf(n)])),ids=t.rows.map(r=>esc(r[t.columns.indexOf("id")]));
   const layout=(title,xt,yt)=>({title:{text:title},xaxis:{title:{text:xt}},yaxis:{title:{text:yt}},font:{family:"Figtree",color:"#0c1c4d"},margin:{l:60,r:20,t:60,b:60},height:380});
   const draw=()=>{const a=esc(x.value),b=esc(y.value),marker={color:"#1434a4",size:9};
-    Plotly.react(hist,[{type:"histogram",x:col(x.value),marker}],layout("Distribution of "+a,a,"Students"),{responsive:true});
+    const v=col(x.value),known=v.filter(n=>n!==null),mean=(known.reduce((p,n)=>p+n,0)/known.length).toFixed(1),label=a.replace(/_/g," ");
+    Plotly.react(hist,[{type:"bar",x:ids,y:v,marker}],{...layout(label+" by student (class average "+mean+")","",label),xaxis:{type:"category",title:{text:"Student ID"}}},{responsive:true});
     Plotly.react(scat,[{type:"scatter",mode:"markers",x:col(x.value),y:col(y.value),text:ids,marker}],layout(a+" vs "+b,a,b),{responsive:true})};
   x.onchange=y.onchange=draw;draw()}
 function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Student records</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
