@@ -99,13 +99,19 @@ def signup(b: Signup):
         raise HTTPException(409, "That email already has an account. Log in instead.")
     return start_session(email, b.name)
 
+fails = {}  # email: times of recent wrong passwords
+
 @app.post("/login")
 def login(b: Login):
     email = b.email.strip().lower()
     row = query("SELECT name, salt, password FROM users WHERE email=?", (email,))
     if not row:
         raise HTTPException(404, "No account uses this email. Create one below.")
+    recent = [t for t in fails.get(email, []) if t > time.time() - 900]
+    if len(recent) >= 5:
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
     if not hmac.compare_digest(row[2], hashed(b.password, row[1])):
+        fails[email] = recent + [time.time()]
         raise HTTPException(401, "Incorrect password. Please try again.")
     return start_session(email, row[0])
 
