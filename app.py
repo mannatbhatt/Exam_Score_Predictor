@@ -1,4 +1,5 @@
-import hashlib, hmac, io, json, secrets, sqlite3, time
+import hashlib, hmac, io, json, os, secrets, sqlite3, threading, time
+import psycopg
 import pandas as pd
 import pdfplumber
 from fastapi import FastAPI, Header, HTTPException, UploadFile, Depends
@@ -8,12 +9,30 @@ import model as m
 import insights
 
 app = FastAPI()
-db = sqlite3.connect("data.db", check_same_thread=False)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, name TEXT, salt BLOB, password BLOB);
-CREATE TABLE IF NOT EXISTS tokens(token TEXT PRIMARY KEY, email TEXT, expires REAL);
-CREATE TABLE IF NOT EXISTS uploads(email TEXT PRIMARY KEY, filename TEXT, rows TEXT);
-""")
+# DATABASE_URL set: Supabase (Postgres). Not set: local SQLite file.
+URL = os.environ.get("DATABASE_URL")
+local = None if URL else sqlite3.connect("data.db", check_same_thread=False)
+lock = threading.Lock()
+
+def query(sql, args=()):
+    """Run one statement and return its first row, or None."""
+    if URL:
+        with psycopg.connect(URL, sslmode="require", prepare_threshold=None) as con:
+            cur = con.execute(sql.replace("?", "%s"), args)
+            return cur.fetchone() if cur.description else None
+    with lock:
+        cur = local.execute(sql, args)
+        row = cur.fetchone() if cur.description else None
+        local.commit()
+        return row
+
+blob = "BYTEA" if URL else "BLOB"
+for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}, password {blob}",
+                       "tokens": "token TEXT PRIMARY KEY, email TEXT, expires DOUBLE PRECISION",
+                       "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT"}.items():
+    query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
+    if URL:  # blocks Supabase's public API; this server still has access
+        query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
 
 class Login(BaseModel):
     email: str = Field(pattern=r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$")
@@ -32,15 +51,17 @@ class Features(BaseModel):
 def hashed(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
 
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
 def start_session(email, name):
     token = secrets.token_urlsafe(32)
-    db.execute("INSERT INTO tokens VALUES(?,?,?)", (token, email, time.time() + 30 * 86400))
-    db.commit()
+    query("INSERT INTO tokens VALUES(?,?,?)", (digest(token), email, time.time() + 30 * 86400))
     return {"token": token, "name": name}
 
 def current(authorization: str = Header("")):
-    row = db.execute("SELECT u.email, u.name FROM tokens t JOIN users u USING(email) WHERE token=? AND expires>?",
-                     (authorization, time.time())).fetchone()
+    row = query("SELECT u.email, u.name FROM tokens t JOIN users u USING(email) WHERE token=? AND expires>?",
+                     (digest(authorization), time.time()))
     if not row:
         raise HTTPException(401, "Please log in again")
     return row
@@ -52,24 +73,23 @@ def home():
 @app.post("/signup")
 def signup(b: Signup):
     email, salt = b.email.strip().lower(), secrets.token_bytes(16)
-    try:
-        db.execute("INSERT INTO users VALUES(?,?,?,?)", (email, b.name, salt, hashed(b.password, salt)))
-    except sqlite3.IntegrityError:
+    added = query("INSERT INTO users VALUES(?,?,?,?) ON CONFLICT(email) DO NOTHING RETURNING email",
+                  (email, b.name, salt, hashed(b.password, salt)))
+    if not added:
         raise HTTPException(409, "That email already has an account. Log in instead.")
     return start_session(email, b.name)
 
 @app.post("/login")
 def login(b: Login):
     email = b.email.strip().lower()
-    row = db.execute("SELECT name, salt, password FROM users WHERE email=?", (email,)).fetchone()
+    row = query("SELECT name, salt, password FROM users WHERE email=?", (email,))
     if not row or not hmac.compare_digest(row[2], hashed(b.password, row[1])):
         raise HTTPException(401, "Wrong email or password")
     return start_session(email, row[0])
 
 @app.post("/logout")
 def logout(authorization: str = Header("")):
-    db.execute("DELETE FROM tokens WHERE token=?", (authorization,))
-    db.commit()
+    query("DELETE FROM tokens WHERE token=?", (digest(authorization),))
     return {"ok": True}
 
 def read_table(name, raw):
@@ -143,11 +163,11 @@ def upload(file: UploadFile, u=Depends(current)):
     if len(raw) > 5_000_000:
         raise HTTPException(400, "The file is larger than 5 MB.")
     rows = parse(file.filename or "", raw)
-    db.execute("INSERT OR REPLACE INTO uploads VALUES(?,?,?)", (u[0], file.filename, json.dumps(rows)))
-    db.commit()
+    query("INSERT INTO uploads VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET filename=excluded.filename, rows=excluded.rows",
+          (u[0], file.filename, json.dumps(rows)))
     return report(file.filename, rows)
 
 @app.get("/results")
 def results(u=Depends(current)):
-    row = db.execute("SELECT filename, rows FROM uploads WHERE email=?", (u[0],)).fetchone()
+    row = query("SELECT filename, rows FROM uploads WHERE email=?", (u[0],))
     return report(row[0], json.loads(row[1])) if row else None
