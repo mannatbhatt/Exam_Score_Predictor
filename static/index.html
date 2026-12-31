@@ -23,6 +23,7 @@ details{border-top:1px solid var(--line)}summary{display:grid;grid-template-colu
 .loader{display:grid;place-content:center;justify-items:center;min-height:70vh;text-align:center}
 .loader i{width:180px;height:4px;margin:16px 0;background:linear-gradient(90deg,var(--blue) 40%,var(--mist) 0) 0/200% 100%;animation:load 1.2s linear infinite}
 @keyframes load{to{background-position:-200% 0}}@media(prefers-reduced-motion:reduce){.loader i{animation:none}}
+#nav-n{position:relative;vertical-align:middle}#nav-n b{position:absolute;top:0;right:-10px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#d11a2a;color:#fff;font-size:11px;line-height:18px}#nav-n b:empty{display:none}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
@@ -54,7 +55,7 @@ function auth(signup,email="",note=""){$("who").innerHTML="";
   $("change").onclick=chooser;$("swap").onclick=()=>auth(!signup,$("form").elements.email.value);
   $("form").onsubmit=async e=>{e.preventDefault();try{const r=await api(signup?"/signup":"/login","POST",{...Object.fromEntries(new FormData(e.target)),...(signup?{role:kind}:{})});save(r.token,r.name);start()}catch(x){
     if(!signup&&x.status===404){auth(true,e.target.elements.email.value,x.message);$("form").elements.name.focus()}else $("msg").textContent=x.message}}}
-function bar(){$("who").innerHTML=`${esc(name)} &nbsp; ${role==="teacher"?'<button class="link" id="nav-r">Results</button> &nbsp; <button class="link" id="nav-c">My class</button> &nbsp; <button class="link" id="nav-n">Notifications</button> &nbsp; ':""}<button class="link" id="out">Log out</button>`;
+function bar(){$("who").innerHTML=`${esc(name)} &nbsp; ${role==="teacher"?'<button class="link" id="nav-r">Results</button> &nbsp; <button class="link" id="nav-c">My class</button> &nbsp; <button class="link" id="nav-n" title="Notifications" aria-label="Notifications"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 8 2 8H4s2-2 2-8M10 21h4"/></svg><b></b></button> &nbsp; ':""}<button class="link" id="out">Log out</button>`;
   if(role==="teacher"){$("nav-r").onclick=start;$("nav-c").onclick=()=>classView().catch(x=>alert(x.message))}
   if(role==="teacher"){$("nav-n").onclick=()=>notesView().catch(x=>alert(x.message));badge()}
   $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");chooser()}}
@@ -120,7 +121,7 @@ function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id=
   $("find").oninput=draw;charts(t);$("back").onclick=()=>show(d);draw()}
 const loading=text=>app.innerHTML=`<div class="loader" role="status"><h2>Student Support</h2><i></i><p id="wait">${text}</p></div>`;
 async function badge(){if(role!=="teacher"||!token||!$("nav-n"))return;
-  try{const c=(await api("/notes")).filter(n=>!n.seen).length;if($("nav-n"))$("nav-n").textContent="Notifications"+(c?` (${c})`:"")}catch{}}
+  try{const c=(await api("/notes")).filter(n=>!n.seen).length;if($("nav-n")){$("nav-n").querySelector("b").textContent=c?(c>9?"9+":c):"";$("nav-n").setAttribute("aria-label",c+" new notifications")}}catch{}}
 setInterval(badge,30000);
 async function notesView(){const list=await api("/notes");await api("/notes/seen","POST");bar();
   app.innerHTML=`<div style="padding-block:48px"><h1>Notifications</h1>${list.map(n=>`<p>${n.seen?"":"<strong>New:</strong> "}${esc(n.message)}<br><small>${new Date(n.at*1000).toLocaleString()}</small></p>`).join("")||"<p>Nothing yet.</p>"}</div>`}
