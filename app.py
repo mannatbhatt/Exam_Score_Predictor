@@ -156,7 +156,11 @@ def plan(f):
                 options.append((gain, k, add, text.format(f"{add:g}")))
     best = sorted(options, reverse=True)[:2]
     after = m.predict({**f, **{k: f[k] + add for _, k, add, _ in best}})["score"]
-    return {"actions": [{"text": t, "gain": g} for g, _, _, t in best], "expected": after}
+    tips = {}
+    for k, (step, top, _) in STEPS.items():
+        add = round(max(0, min(step, top - f[k])), 1)
+        tips[k] = {"now": f[k], "add": add, "gain": round(m.predict({**f, k: f[k] + add})["score"] - now, 1)}
+    return {"actions": [{"text": t, "gain": g} for g, _, _, t in best], "expected": after, "tips": tips}
 
 def report(filename, rows):
     out = [{"id": i, **m.predict(f), **insights.student(f), **plan(f)} for i, f in rows.items()]

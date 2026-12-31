@@ -58,6 +58,11 @@ function uploadView(last){bar();
   if(last)$("back").onclick=()=>show(last)}
 const bars=(rows,max=100)=>rows.map(([l,v,soft])=>`<div class="bar"><span>${l}</span><span><i class="${soft?"soft":""}" style="width:${v/max*100}%"></i></span><b>${v}</b></div>`).join("");
 const avg=(s,k)=>Math.round(s.reduce((t,x)=>t+x[k],0)/s.length*10)/10;
+const TIPS={
+  hours_studied:{name:"Study time",unit:"hours",keep:"Keep the routine, with regular breaks.",ideas:["Add study time in short blocks with breaks.","Start with the weakest topic.","Test yourself instead of only rereading."]},
+  attendance:{name:"Attendance",unit:"%",keep:"Keep attending regularly.",ideas:["Find out why classes are being missed.","Set a weekly attendance goal.","Catch up on missed notes within two days."]},
+  sleep_hours:{name:"Sleep",unit:"hours",keep:"Keep a steady bedtime.",ideas:["Go to bed and wake up at the same time daily.","Put screens away before bed.","Avoid late-night cramming."]},
+  assignments_done:{name:"Assignments",unit:"% done",keep:"Keep submitting on time.",ideas:["List pending work by due date.","Finish one small task each day.","Ask for help early when stuck."]}};
 function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   app.innerHTML=`<div style="padding-block:48px"><h1>Class results</h1><p>${esc(d.filename)}. Lowest predicted scores come first.</p>
   <div class="stats">${[["Students",s.length],["High risk",n("High")],["Medium risk",n("Medium")],["Low risk",n("Low")]].map(([l,v])=>`<div><b>${v}</b>${l}</div>`).join("")}</div>
@@ -65,9 +70,14 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
   <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
   <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
+  <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
+  <label>Category<select id="cat">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
   <button id="again">Upload another file</button> <button id="explore">Explore dataset</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
   <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  const tip=()=>{const x=s[$("who-tip").selectedIndex],k=$("cat").value,c=TIPS[k],v=x.tips[k];
+    $("tip").innerHTML=`<p>Now: <strong>${v.now} ${c.unit}</strong></p>`+(v.add>0?`<p>Goal: ${+(v.now+v.add).toFixed(1)} ${c.unit}. Estimated change: about +${v.gain} marks.</p><ul>${c.ideas.map(i=>`<li>${i}</li>`).join("")}</ul>`:`<p>Already on track. ${c.keep}</p>`)};
+  $("who-tip").onchange=$("cat").onchange=tip;tip();
   $("again").onclick=()=>uploadView(d);
   $("explore").onclick=async()=>{try{explore(await api("/dataset"),d)}catch(x){if($("msg"))$("msg").textContent=x.message}}}
 const grid=(head,rows)=>`<div class="scroll"><table><tr>${head.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</table></div>`;
