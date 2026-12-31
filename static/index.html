@@ -51,10 +51,10 @@ function auth(signup,email="",note=""){$("who").innerHTML="";
 function bar(){$("who").innerHTML=`${esc(name)} &nbsp; <button class="link" id="out">Log out</button>`;
   $("out").onclick=async()=>{await api("/logout","POST").catch(()=>{});save("","");auth(false)}}
 function uploadView(last){bar();
-  app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Columns needed: id, hours_studied, attendance, sleep_hours, previous_score, assignments_done.</p>${last?'<button class="link" id="back">View last results</button>':""}</div>
+  app.innerHTML=`<div class="split"><div><h1>Upload your class file.</h1><p>CSV, Excel or PDF, up to 5 MB. Your file needs these column names:</p><ul><li><b>id</b>: student ID</li><li><b>hours_studied</b>: study hours a day (0-10)</li><li><b>attendance</b>: percent (40-100)</li><li><b>sleep_hours</b>: hours a night (3-10)</li><li><b>previous_score</b>: last exam (20-100)</li><li><b>assignments_done</b>: percent (0-100)</li></ul>${last?'<button class="link" id="back">View last results</button>':""}</div>
   <div><label class="drop" id="drop">Drop a file here or choose one<input type="file" id="file" accept=".csv,.xlsx,.xls,.pdf"></label><p id="msg" role="alert"></p></div></div>`;
   const send=async f=>{if(!f)return;$("msg").textContent="Reading "+f.name+"…";const d=new FormData();d.append("file",f);
-    try{show(await api("/upload","POST",d))}catch(x){if($("msg"))$("msg").textContent=x.message;$("file").value=""}};
+    try{const r=await api("/upload","POST",d);show(r);$("msg").style.color="var(--blue)";$("msg").textContent="Upload complete: "+r.students.length+" students."}catch(x){if($("msg"))$("msg").textContent=x.message;$("file").value=""}};
   const drop=$("drop");$("file").onchange=e=>send(e.target.files[0]);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};drop.ondragleave=()=>drop.classList.remove("over");
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");send(e.dataTransfer.files[0])};
@@ -73,11 +73,11 @@ function show(d){bar();const s=d.students,n=k=>s.filter(x=>x.risk===k).length;
   <section><h2>Risk levels</h2>${bars(["High","Medium","Low"].map(k=>[k,n(k)]),s.length)}</section>
   <section><h2>Score spread</h2>${bars([["Below 50",0,50],["50 to 64",50,65],["65 to 79",65,80],["80 and up",80,101]].map(([l,a,z])=>[l,s.filter(x=>x.score>=a&&x.score<z).length]),s.length)}</section>
   <section><h2>Class average</h2>${bars([["Now",avg(s,"score"),1],["With actions",avg(s,"expected")]])}</section></div>
-  <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
-  <label>Category<select id="cat">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
-  <button id="again">Upload another file</button> <button id="explore">Explore dataset</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
+  <section><h2>Improvement suggestions</h2><div class="pick"><label>Student<select id="who-tip" title="Choose a student">${s.map(x=>`<option>${esc(x.id)}</option>`).join("")}</select></label>
+  <label>Category<select id="cat" title="Choose what to improve">${Object.entries(TIPS).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join("")}</select></label></div><div id="tip" aria-live="polite"></div></section>
+  <button id="again">Upload another file</button> <button id="explore">View student records</button><p id="msg" role="alert"></p><p>Select a student for details. The model learned from made-up data, so do not use these results for real decisions. Its average error on that data is ${d.error} marks.</p>
   ${s.map(x=>`<details><summary><strong>${esc(x.id)}</strong><span class="track"><i style="width:${x.score}%"></i></span><span>${x.score}</span><span>${x.risk}</span></summary>
-  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of scoring below 50: ${x.fail_chance}%. Group: ${x.group}.<br>Effect on score compared with average: ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
+  <div>${x.actions.length?`${bars([["Now",x.score,1],["Expected",x.expected]])}<strong>Suggested actions</strong><ul>${x.actions.map(a=>`<li>${a.text}: about +${a.gain} marks</li>`).join("")}</ul>`:"<p>No further gain to suggest from these habits.</p>"}Likely range today ${x.low} to ${x.high}. Chance of a score under 50: ${x.fail_chance}%. Overall: ${x.group}.<br>What raises or lowers this score (marks, compared with a typical student): ${Object.entries(x.effects).map(([k,v])=>`${k.replace(/_/g," ")} ${v>0?"+":""}${v}`).join(", ")}.</div></details>`).join("")}</div>`;
   const tip=()=>{const x=s[$("who-tip").selectedIndex],k=$("cat").value,c=TIPS[k],v=x.tips[k];
     $("tip").innerHTML=`<p>Now: <strong>${v.now} ${c.unit}</strong></p>`+(v.add>0?`<p>Goal: ${+(v.now+v.add).toFixed(1)} ${c.unit}. Estimated change: about +${v.gain} marks.</p><ul>${c.ideas.map(i=>`<li>${i}</li>`).join("")}</ul>`:`<p>Already on track. ${c.keep}</p>`)};
   $("who-tip").onchange=$("cat").onchange=tip;tip();
@@ -98,8 +98,8 @@ async function charts(t){const names=t.stats.map(r=>r[0]),x=$("cx"),y=$("cy"),hi
     Plotly.react(hist,[{type:"histogram",x:col(x.value),marker}],layout("Distribution of "+a,a,"Students"),{responsive:true});
     Plotly.react(scat,[{type:"scatter",mode:"markers",x:col(x.value),y:col(y.value),text:ids,marker}],layout(a+" vs "+b,a,b),{responsive:true})};
   x.onchange=y.onchange=draw;draw()}
-function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Dataset explorer</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
-  <h2>Statistics</h2>${grid(["Column","Count","Min","Mean","Median","Max"],t.stats)}
+function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id="back">Back to results</button><h1>Student records</h1><p>${t.rows.length} records, ${t.columns.length} columns.</p>
+  <h2>Statistics</h2>${grid(["Measure","Students","Lowest","Average","Middle value","Highest"],t.stats)}
   <h2>Charts</h2><div class="pick"><label>Column<select id="cx"></select></label><label>Compare with<select id="cy"></select></label></div><div id="hist"></div><div id="scat"></div>
   <h2>Records</h2><input id="find" type="search" placeholder="Search any value" aria-label="Search records"><p id="count"></p><div id="records"></div></div>`;
   const draw=()=>{const q=$("find").value.trim().toLowerCase(),hits=t.rows.filter(r=>r.some(v=>v.toLowerCase().includes(q)));
