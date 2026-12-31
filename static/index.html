@@ -20,10 +20,11 @@ details{border-top:1px solid var(--line)}summary{display:grid;grid-template-colu
 .bar{display:grid;grid-template-columns:120px 1fr 44px;gap:12px;align-items:center;margin:8px 0}.bar i{display:block;height:14px;background:var(--blue)}.bar i.soft{background:#8da2e8}
 .scroll{overflow:auto;max-height:480px;margin-bottom:32px}table{border-collapse:collapse;width:100%}th,td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{position:sticky;top:0;background:var(--mist)}
 .pick{display:flex;flex-wrap:wrap;gap:24px}select{font:inherit;color:inherit;padding:8px;border:1px solid var(--line);margin-left:8px}
+.loader{display:grid;place-content:center;justify-items:center;min-height:70vh;text-align:center}.loader i{width:180px;height:4px;margin:16px 0;background:linear-gradient(90deg,var(--blue) 40%,var(--mist) 0) 0/200% 100%;animation:load 1.2s linear infinite}@keyframes load{to{background-position:-200% 0}}
 details>div{background:var(--mist);padding:16px 24px;margin-bottom:12px}#msg{min-height:1.6em;color:#a3142f}
 @media(max-width:680px){.split{grid-template-columns:1fr;gap:32px;padding-block:32px}summary{grid-template-columns:1fr 50px 70px}.track{display:none}}
 </style>
-<header><strong>Student Support</strong><div id="who"></div></header><main id="app"></main>
+<header><strong>Student Support</strong><div id="who"></div></header><main id="app"><div class="loader" role="status"><h2>Student Support</h2><i></i><p>Loading...</p></div></main>
 <script>
 const $=id=>document.getElementById(id),app=$("app");
 let token="",name="";try{token=localStorage.token||"";name=localStorage.name||""}catch{}
@@ -104,6 +105,10 @@ function explore(t,d){app.innerHTML=`<div style="padding-block:48px"><button id=
   const draw=()=>{const q=$("find").value.trim().toLowerCase(),hits=t.rows.filter(r=>r.some(v=>v.toLowerCase().includes(q)));
     $("count").textContent=`${hits.length} matching`+(hits.length>100?", showing the first 100":"");$("records").innerHTML=grid(t.columns,hits.slice(0,100))};
   $("find").oninput=draw;charts(t);$("back").onclick=()=>show(d);draw()}
-async function start(){try{const d=await api("/results");d?show(d):uploadView()}catch(x){if(token)app.textContent="Could not load. Refresh to try again."}}
+async function start(){app.innerHTML='<div class="loader" role="status"><h2>Student Support</h2><i></i><p id="wait">Opening your results...</p></div>';
+  const slow=setTimeout(()=>{if($("wait"))$("wait").textContent="Still working. The server may be waking up."},5000);
+  try{const d=await api("/results");d?show(d):uploadView()}
+  catch(x){if(token){app.innerHTML='<div class="loader" role="alert"><p>We could not load your results.</p><button id="retry">Try again</button></div>';$("retry").onclick=start}}
+  finally{clearTimeout(slow)}}
 token?start():auth(false);
 </script></html>

@@ -10,22 +10,9 @@ from sklearn.tree import DecisionTreeRegressor
 import pandas as pd
 import model as m
 
-cv = KFold(5, shuffle=True, random_state=1)
-
-comparison, sample = [], []
-for name, est in [("Linear regression", LinearRegression()),
-                  ("Decision tree", DecisionTreeRegressor(max_depth=5, random_state=0)),
-                  ("Random forest", RandomForestRegressor(n_estimators=60, random_state=0))]:
-    p = cross_val_predict(est, m.X, m.y, cv=cv)
-    comparison.append({"name": name, "mae": round(mean_absolute_error(m.y, p), 2),
-                       "rmse": round(mean_squared_error(m.y, p) ** .5, 2), "r2": round(r2_score(m.y, p), 3)})
-    if not sample:
-        sample = [[round(float(a), 1), round(float(b), 1)] for a, b in zip(m.y[:150], p[:150])]
-
 # Classification: will the score be below 50?
 fail = (m.y < 50).astype(int)
 clf = make_pipeline(StandardScaler(), LogisticRegression())
-confusion = confusion_matrix(fail, cross_val_predict(clf, m.X, fail, cv=cv)).tolist()
 clf.fit(m.X, fail)
 
 # Clustering: three groups with similar habits, named by average predicted score
