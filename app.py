@@ -17,15 +17,15 @@ lock = threading.Lock()
 pool = ConnectionPool(URL, min_size=1, max_size=4, check=ConnectionPool.check_connection,
                       kwargs={"sslmode": "require", "prepare_threshold": None, "autocommit": True}) if URL else None
 
-def query(sql, args=()):
+def query(sql, args=(), many=False):
     """Run one statement and return its first row, or None."""
     if URL:
         with pool.connection() as con:
             cur = con.execute(sql.replace("?", "%s"), args)
-            return cur.fetchone() if cur.description else None
+            return (cur.fetchall() if many else cur.fetchone()) if cur.description else None
     with lock:
         cur = local.execute(sql, args)
-        row = cur.fetchone() if cur.description else None
+        row = (cur.fetchall() if many else cur.fetchone()) if cur.description else None
         local.commit()
         return row
 
@@ -33,7 +33,8 @@ blob = "BYTEA" if URL else "BLOB"
 for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}, password {blob}",
                        "tokens": "token TEXT PRIMARY KEY, email TEXT, expires DOUBLE PRECISION",
                        "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT",
-                       "roles": "email TEXT PRIMARY KEY, role TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
+                       "roles": "email TEXT PRIMARY KEY, role TEXT", "classes": "teacher TEXT PRIMARY KEY, code TEXT UNIQUE",
+  "members": "email TEXT PRIMARY KEY, teacher TEXT, student TEXT, status TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
     query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
     if URL:  # blocks Supabase's public API; this server still has access
         query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -49,6 +50,7 @@ class Login(BaseModel):
 
 class Signup(Login):
     name: str = Field(min_length=1, max_length=80)
+    role: str = Field("teacher", pattern="^(teacher|student)$")
 
 class Features(BaseModel):
     hours_studied: float = Field(ge=0, le=10)
@@ -89,7 +91,7 @@ def signup(b: Signup):
     email, salt = b.email.strip().lower(), secrets.token_bytes(16)
     if query("SELECT 1 FROM users WHERE email=?", (email,)):
         raise HTTPException(409, "That email already has an account. Log in instead.")
-    query("INSERT INTO roles VALUES(?,'pending') ON CONFLICT(email) DO UPDATE SET role='pending'", (email,))
+    query("INSERT INTO roles VALUES(?,?) ON CONFLICT(email) DO UPDATE SET role=excluded.role", (email, "student" if b.role == "student" else "pending"))
     added = query("INSERT INTO users VALUES(?,?,?,?) ON CONFLICT(email) DO NOTHING RETURNING email",
                   (email, b.name, salt, hashed(b.password, salt)))
     if not added:
@@ -212,3 +214,104 @@ def dataset(u=Depends(teacher)):
             stats.append([name, len(values), *[round(float(v), 2) for v in
                           (values.min(), values.mean(), values.median(), values.max())]])
     return {**table, "stats": stats}
+
+write_lock = threading.Lock()
+
+class Join(BaseModel):
+    code: str = Field(max_length=20)
+    student: str = Field(min_length=1, max_length=40)
+
+class Member(BaseModel):
+    email: str
+    approve: bool
+
+class Habits(BaseModel):
+    hours_studied: float = Field(ge=0, le=10)
+    sleep_hours: float = Field(ge=3, le=10)
+    assignments_done: float = Field(ge=0, le=100)
+    save: bool = False
+
+def student(u=Depends(current)):
+    if u[2] != "student":
+        raise HTTPException(403, "Students only.")
+    return u
+
+def class_rows(owner):
+    row = query("SELECT rows FROM uploads WHERE email=?", (owner,))
+    return json.loads(row[0]) if row else {}
+
+@app.get("/whoami")
+def whoami(u=Depends(current)):
+    return {"role": "student" if u[2] == "student" else "teacher"}
+
+@app.get("/class")
+def my_class(u=Depends(teacher)):
+    code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+    query("INSERT INTO classes VALUES(?,?) ON CONFLICT(teacher) DO NOTHING", (u[0], code))
+    rows = class_rows(u[0])
+    members = query("SELECT m.email, u.name, m.student, m.status FROM members m JOIN users u USING(email) WHERE m.teacher=?", (u[0],), many=True)
+    return {"code": query("SELECT code FROM classes WHERE teacher=?", (u[0],))[0],
+            "members": [{"email": e, "name": n, "student": s, "status": t, "known": s in rows} for e, n, s, t in members]}
+
+@app.post("/class")
+def decide(m_: Member, u=Depends(teacher)):
+    found = query("SELECT student FROM members WHERE email=? AND teacher=?", (m_.email, u[0]))
+    if not found:
+        raise HTTPException(404, "Request not found.")
+    if not m_.approve:
+        query("DELETE FROM members WHERE email=? AND teacher=?", (m_.email, u[0]))
+    elif query("SELECT 1 FROM members WHERE teacher=? AND student=? AND status='approved' AND email<>?", (u[0], found[0], m_.email)):
+        raise HTTPException(409, "Another account already uses this student ID. Remove it first.")
+    else:
+        query("UPDATE members SET status='approved' WHERE email=? AND teacher=?", (m_.email, u[0]))
+    return {"ok": True}
+
+@app.post("/join")
+def join(j: Join, u=Depends(student)):
+    owner = query("SELECT teacher FROM classes WHERE code=?", (j.code.strip().upper(),))
+    if not owner:
+        raise HTTPException(404, "That class code was not found.")
+    query("INSERT INTO members VALUES(?,?,?,'pending') ON CONFLICT(email) DO UPDATE SET teacher=excluded.teacher, student=excluded.student, status='pending'",
+          (u[0], owner[0], j.student.strip()))
+    return {"ok": True}
+
+def mine(email):
+    m_row = query("SELECT teacher, student, status FROM members WHERE email=?", (email,))
+    if not m_row:
+        return {"status": "none"}, None, None
+    owner, sid, status = m_row
+    if status != "approved":
+        return {"status": "pending"}, None, None
+    rows = class_rows(owner)
+    if sid not in rows:
+        return {"status": "missing", "id": sid}, None, None
+    return None, owner, sid
+
+def card(sid, habits):
+    return {"status": "ok", "habits": habits, **report("", {sid: habits})["students"][0]}
+
+@app.get("/me")
+def me(u=Depends(student)):
+    problem, owner, sid = mine(u[0])
+    return problem or card(sid, class_rows(owner)[sid])
+
+@app.post("/me")
+def update_me(h: Habits, u=Depends(student)):
+    with write_lock:
+        problem, owner, sid = mine(u[0])
+        if problem:
+            raise HTTPException(403, "You do not have a class record yet.")
+        rows = class_rows(owner)
+        changes = h.model_dump(exclude={"save"})
+        rows[sid].update(changes)
+        if h.save:
+            query("UPDATE uploads SET rows=? WHERE email=?", (json.dumps(rows), owner))
+            found = query("SELECT data FROM datasets WHERE email=?", (owner,))
+            if found:
+                t = json.loads(found[0])
+                for r in t["rows"]:
+                    if r[t["columns"].index("id")].strip() == sid:
+                        for k, v in changes.items():
+                            r[t["columns"].index(k)] = f"{v:g}"
+                query("UPDATE datasets SET data=? WHERE email=?", (json.dumps(t), owner))
+    return card(sid, rows[sid])
