@@ -1,3 +1,4 @@
+import urllib.error, urllib.request
 import hashlib, hmac, io, json, os, secrets, sqlite3, threading, time
 from psycopg_pool import ConnectionPool
 import pandas as pd
@@ -35,7 +36,7 @@ for table, columns in {"users": f"email TEXT PRIMARY KEY, name TEXT, salt {blob}
                        "uploads": "email TEXT PRIMARY KEY, filename TEXT, rows TEXT",
                        "roles": "email TEXT PRIMARY KEY, role TEXT", "classes": "teacher TEXT PRIMARY KEY, code TEXT UNIQUE",
   "members": "email TEXT PRIMARY KEY, teacher TEXT, student TEXT, status TEXT", "notes": "id TEXT PRIMARY KEY, teacher TEXT, message TEXT, at DOUBLE PRECISION, seen INTEGER",
-  "tasks": "id TEXT PRIMARY KEY, teacher TEXT, student TEXT, note TEXT", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
+  "tasks": "id TEXT PRIMARY KEY, teacher TEXT, student TEXT, note TEXT", "resets": "email TEXT PRIMARY KEY, code TEXT, expires DOUBLE PRECISION, tries INTEGER", "datasets": "email TEXT PRIMARY KEY, data TEXT"}.items():
     query(f"CREATE TABLE IF NOT EXISTS {table}({columns})")
     if URL:  # blocks Supabase's public API; this server still has access
         query(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -367,4 +368,56 @@ def add_task(t: Task, u=Depends(teacher)):
 @app.delete("/tasks/{tid}")
 def delete_task(tid: str, u=Depends(teacher)):
     query("DELETE FROM tasks WHERE id=? AND teacher=?", (tid, u[0]))
+    return {"ok": True}
+
+sent = {}  # email: times codes were sent
+
+class Forgot(BaseModel):
+    email: str
+
+class Reset(Forgot):
+    code: str
+    password: str = Field(min_length=8, max_length=128)
+
+def send_code(email, code):
+    key, sender = os.environ.get("BREVO_API_KEY"), os.environ.get("SENDER_EMAIL")
+    if not key or not sender:
+        raise HTTPException(503, "Password reset email is not set up yet.")
+    body = {"sender": {"name": "Student Support", "email": sender}, "to": [{"email": email}],
+            "subject": "Your password reset code",
+            "textContent": f"Your code is {code}. It expires in 10 minutes. Ignore this email if you did not ask for it."}
+    try:
+        urllib.request.urlopen(urllib.request.Request("https://api.brevo.com/v3/smtp/email", json.dumps(body).encode(),
+                               {"api-key": key, "Content-Type": "application/json"}), timeout=15)
+    except urllib.error.URLError as e:
+        print("Email failed:", e)
+        raise HTTPException(502, "The email could not be sent. Try again later.")
+
+@app.post("/forgot")
+def forgot_password(b: Forgot):
+    email, now = b.email.strip().lower(), time.time()
+    if not query("SELECT 1 FROM users WHERE email=?", (email,)):
+        raise HTTPException(404, "No account uses this email.")
+    recent = [t for t in sent.get(email, []) if t > now - 3600]
+    if len(recent) >= 5 or (recent and recent[-1] > now - 60):
+        raise HTTPException(429, "Please wait before asking for another code.")
+    code = f"{secrets.randbelow(10**6):06d}"
+    send_code(email, code)
+    sent[email] = recent + [now]
+    query("INSERT INTO resets VALUES(?,?,?,0) ON CONFLICT(email) DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0",
+          (email, digest(code), now + 600))
+    return {"ok": True}
+
+@app.post("/reset")
+def reset(b: Reset):
+    email = b.email.strip().lower()
+    row = query("UPDATE resets SET tries=tries+1 WHERE email=? AND expires>? AND tries<5 RETURNING code", (email, time.time()))
+    if not row or not hmac.compare_digest(row[0], digest(b.code.strip())):
+        raise HTTPException(400, "That code is wrong or expired.")
+    salt = secrets.token_bytes(16)
+    query("UPDATE users SET salt=?, password=? WHERE email=?", (salt, hashed(b.password, salt), email))
+    query("DELETE FROM resets WHERE email=?", (email,))
+    query("DELETE FROM tokens WHERE email=?", (email,))
+    if "fails" in globals():
+        fails.pop(email, None)
     return {"ok": True}
