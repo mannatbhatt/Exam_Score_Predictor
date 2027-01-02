@@ -414,6 +414,9 @@ def reset(b: Reset):
     row = query("UPDATE resets SET tries=tries+1 WHERE email=? AND expires>? AND tries<5 RETURNING code", (email, time.time()))
     if not row or not hmac.compare_digest(row[0], digest(b.code.strip())):
         raise HTTPException(400, "That code is wrong or expired.")
+    current_salt, current_hash = query("SELECT salt, password FROM users WHERE email=?", (email,))
+    if hmac.compare_digest(current_hash, hashed(b.password, current_salt)):
+        raise HTTPException(400, "This is your current password. Choose a different one.")
     salt = secrets.token_bytes(16)
     query("UPDATE users SET salt=?, password=? WHERE email=?", (salt, hashed(b.password, salt), email))
     query("DELETE FROM resets WHERE email=?", (email,))
